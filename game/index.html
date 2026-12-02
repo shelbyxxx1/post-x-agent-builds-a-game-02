@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#48264f">
+  <link rel="icon" href="data:,">
+  <title>PAPERWING — Sunset flight</title>
+  <style>
+    :root { color-scheme: dark; background: #48264f; font-family: ui-rounded, "Avenir Next", system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    body { display: grid; place-items: center; background: #48264f; }
+    canvas { display: block; width: min(100vw, 56.25vh); height: min(177.7778vw, 100vh); touch-action: none; }
+  </style>
+</head>
+<body>
+  <canvas id="sky" width="540" height="960" aria-label="PAPERWING sunset flight game"></canvas>
+  <script>
+    (() => {
+      'use strict';
+
+      const canvas = document.getElementById('sky');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const canvasWidth = canvas.width;
+      const canvasHeight = canvas.height;
+      const params = new URLSearchParams(location.search);
+      const demo = params.get('demo') === '1';
+      const frameLimit = params.has('frame') ? Math.max(0, Number(params.get('frame')) || 0) : null;
+      const manualClock = Boolean(window.__captureManual);
+      const baseSeed = demo ? 0x20261202 : crypto.getRandomValues(new Uint32Array(1))[0];
+      const plane = { x: 172, y: 474, tilt: 0 };
+      const pressed = new Set();
+      let frame = 0;
+      let runFrame = 0;
+      let runNumber = 0;
+      let mode = demo ? 'playing' : 'title';
+      let altitude = 0;
+      let speed = 0;
+      let flightY = 600;
+      let cameraY = 0;
+      let distance = 0;
+      let peakAltitude = 0;
+      let score = 0;
+      let best = 0;
+      let ringsPassed = 0;
+      let gameOverFrames = 0;
+      let ringCourse = [];
+      let hazards = [];
+      let lastTime = 0;
+      let accumulator = 0;
+      let rafId = 0;
+      let holding = false;
+
+      function randomFor(seed) {
+        let state = seed >>> 0;
+        return () => {
+          state = (state + 0x6D2B79F5) >>> 0;
+          let value = state;
+          value = Math.imul(value ^ (value >>> 15), value | 1);
+          value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+          return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function scriptedHold(atFrame) {
+        if (atFrame < 180) return true;
+        if (atFrame < 260) return false;
+        if (atFrame < 400) return true;
+        if (atFrame < 450) return false;
+        return (atFrame - 450) % 300 < 215;
+      }
+
+      function plannedHeight(atFrame) {
+        let predictedY = 600;
+        let predictedSpeed = 0;
+        for (let tickIndex = 1; tickIndex <= atFrame; tickIndex += 1) {
+          predictedSpeed += ((scriptedHold(tickIndex) ? -2 : 1.7) - predictedSpeed) * 0.12;
+          predictedY += predictedSpeed;
+        }
+        return predictedY;
+      }
+
+      function makeCourse(whichRun) {
+        const random = randomFor((baseSeed + whichRun * 0x9E3779B9) >>> 0);
+        ringCourse = [];
+        hazards = [];
+        for (let index = 0; index < 30; index += 1) {
+          const arrival = 150 + index * 140;
+          ringCourse.push({
+            x: plane.x + arrival * 1.9,
+            y: plannedHeight(arrival) + (random() - 0.5) * 20,
+            passed: false,
+            shimmer: random() * Math.PI * 2
+          });
+          const obstacleArrival = arrival + 83;
+          hazards.push({
+            x: plane.x + obstacleArrival * 1.9,
+            y: plannedHeight(obstacleArrival) + (index % 2 === 0 ? -145 : 150),
+            type: index % 2 === 0 ? 'storm' : 'bird',
+            phase: random() * Math.PI * 2
+          });
+        }
+        if (whichRun === 0) hazards.push({ x: plane.x + 480 * 1.9, y: plannedHeight(480), type: 'storm', phase: 0 });
+      }
+
+      function resetRun(whichRun) {
+        runNumber = whichRun;
+        altitude = 0;
+        speed = 0;
+        flightY = 600;
+        cameraY = 0;
+        distance = 0;
+        peakAltitude = 0;
+        runFrame = 0;
+        score = 0;
+        ringsPassed = 0;
+        gameOverFrames = 0;
+        plane.x = 172;
+        plane.y = 600;
+        plane.tilt = 0;
+        holding = false;
+        makeCourse(whichRun);
+      }
+
+      function startGame(climbImmediately = false) {
+        resetRun(runNumber);
+        mode = 'playing';
+        holding = climbImmediately;
+      }
+
+      function restartGame() {
+        resetRun(runNumber + 1);
+        mode = 'playing';
+      }
+
+      function update() {
+        frame += 1;
+        if (mode === 'title') return;
+        if (mode === 'over') {
+          gameOverFrames += 1;
+          if (demo && runNumber === 0 && gameOverFrames >= 78) restartGame();
+          return;
+        }
+
+        runFrame += 1;
+        const climbing = demo ? scriptedHold(runFrame) : holding;
+        speed += ((climbing ? -2 : 1.7) - speed) * 0.12;
+        flightY = Math.min(760, flightY + speed);
+        distance += 1.9;
+        altitude = Math.max(0, (600 - flightY) * 0.65);
+        peakAltitude = Math.max(peakAltitude, altitude);
+        const targetCamera = Math.min(0, flightY - 420);
+        cameraY += (targetCamera - cameraY) * 0.035;
+        plane.y = flightY - cameraY;
+        plane.tilt += ((climbing ? -0.28 : 0.24) - plane.tilt) * 0.12;
+
+        for (const ring of ringCourse) {
+          const screenX = ring.x - distance;
+          if (!ring.passed && screenX <= plane.x) {
+            ring.passed = true;
+            if (Math.abs(flightY - ring.y) <= 39) ringsPassed += 1;
+          }
+        }
+
+        score = Math.floor(peakAltitude) + ringsPassed * 125;
+
+        for (const hazard of hazards) {
+          const screenX = hazard.x - distance;
+          const obstacleY = hazard.y + (hazard.type === 'bird' ? Math.sin(frame * 0.045 + hazard.phase) * 18 : 0);
+          const radiusX = hazard.type === 'bird' ? 42 : 67;
+          const radiusY = hazard.type === 'bird' ? 27 : 39;
+          const horizontal = (plane.x - screenX) / radiusX;
+          const vertical = (flightY - obstacleY) / radiusY;
+          if (horizontal * horizontal + vertical * vertical <= 1) {
+            mode = 'over';
+            gameOverFrames = 0;
+            best = Math.max(best, score);
+            break;
+          }
+        }
+
+        best = Math.max(best, score);
+      }
+
+      function drawCloud(centerX, centerY, scale, color, alpha = 1) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.ellipse(centerX, centerY, 34 * scale, 15 * scale, 0, 0, Math.PI * 2);
+        ctx.ellipse(centerX - 21 * scale, centerY + 3 * scale, 19 * scale, 13 * scale, 0, 0, Math.PI * 2);
+        ctx.ellipse(centerX + 20 * scale, centerY + 4 * scale, 22 * scale, 14 * scale, 0, 0, Math.PI * 2);
+        ctx.ellipse(centerX - 3 * scale, centerY - 9 * scale, 20 * scale, 16 * scale, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawSky() {
+        const sky = ctx.createLinearGradient(0, 0, 0, canvasHeight);
+        sky.addColorStop(0, '#48264f');
+        sky.addColorStop(0.34, '#9a416b');
+        sky.addColorStop(0.68, '#e66a65');
+        sky.addColorStop(1, '#ffad64');
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+        const glow = ctx.createRadialGradient(395, 738, 12, 395, 738, 330);
+        glow.addColorStop(0, 'rgba(255,224,157,.38)');
+        glow.addColorStop(1, 'rgba(255,197,128,0)');
+        ctx.fillStyle = glow;
+        ctx.fillRect(60, 400, 480, 520);
+        ctx.fillStyle = '#ffd98a';
+        ctx.beginPath();
+        ctx.arc(395, 752, 83, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,173,100,.46)';
+        ctx.fillRect(0, 826, canvasWidth, 134);
+
+        for (let index = 0; index < 8; index += 1) {
+          const drift = frame * (0.12 + index * 0.012);
+          const cloudX = ((index * 101 + drift) % 700) - 80;
+          const cloudY = 110 + ((index * 139 + frame * 0.04) % 770);
+          drawCloud(cloudX, cloudY, 0.72 + (index % 3) * 0.2, '#ffd1b0', 0.15 + (index % 2) * 0.08);
+        }
+
+        ctx.fillStyle = 'rgba(74,39,77,.24)';
+        ctx.beginPath();
+        ctx.moveTo(0, 890);
+        ctx.lineTo(96, 810);
+        ctx.lineTo(177, 885);
+        ctx.lineTo(292, 792);
+        ctx.lineTo(410, 886);
+        ctx.lineTo(540, 804);
+        ctx.lineTo(540, 960);
+        ctx.lineTo(0, 960);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function drawRing(ring) {
+        const ringX = ring.x - distance;
+        const ringY = ring.y - cameraY;
+        if (ringX < -100 || ringX > canvasWidth + 100 || ringY < -100 || ringY > canvasHeight + 100 || ring.passed) return;
+        const pulse = 1 + Math.sin(frame * 0.08 + ring.shimmer) * 0.045;
+        ctx.save();
+        ctx.translate(ringX, ringY);
+        ctx.scale(pulse, pulse);
+        ctx.strokeStyle = 'rgba(255,240,191,.32)';
+        ctx.lineWidth = 13;
+        ctx.beginPath();
+        ctx.arc(0, 0, 39, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffd86f';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(0, 0, 39, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#fff3c4';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(-2, -2, 32, Math.PI * 1.05, Math.PI * 1.78);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawStorm(centerX, centerY) {
+        drawCloud(centerX, centerY, 1.24, '#42344f');
+        drawCloud(centerX - 24, centerY + 11, 0.8, '#49364f');
+        ctx.strokeStyle = '#ffd067';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(centerX + 7, centerY + 13);
+        ctx.lineTo(centerX - 2, centerY + 28);
+        ctx.lineTo(centerX + 9, centerY + 28);
+        ctx.lineTo(centerX + 1, centerY + 44);
+        ctx.stroke();
+      }
+
+      function drawBird(centerX, centerY, phase) {
+        const wing = Math.sin(frame * 0.22 + phase) * 10;
+        ctx.save();
+        ctx.translate(centerX, centerY);
+        ctx.strokeStyle = '#49364f';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-27, 2);
+        ctx.quadraticCurveTo(-9, -18 - wing, 0, 0);
+        ctx.quadraticCurveTo(11, -18 + wing, 29, 1);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawObjects() {
+        for (const ring of ringCourse) drawRing(ring);
+        for (const hazard of hazards) {
+          const hazardX = hazard.x - distance;
+          const hazardY = hazard.y - cameraY + (hazard.type === 'bird' ? Math.sin(frame * 0.045 + hazard.phase) * 18 : 0);
+          if (hazardX < -100 || hazardX > canvasWidth + 100 || hazardY < -100 || hazardY > canvasHeight + 100) continue;
+          if (hazard.type === 'bird') drawBird(hazardX, hazardY, hazard.phase);
+          else drawStorm(hazardX, hazardY);
+        }
+      }
+
+      function drawPlane() {
+        const bob = Math.sin(frame * 0.08) * 3;
+        ctx.save();
+        ctx.translate(plane.x, plane.y + bob);
+        ctx.rotate(plane.tilt);
+        ctx.strokeStyle = 'rgba(255,248,227,.42)';
+        ctx.lineWidth = 2;
+        for (let index = 0; index < 4; index += 1) {
+          ctx.globalAlpha = 0.35 - index * 0.06;
+          ctx.beginPath();
+          ctx.moveTo(-58 - index * 16, 0);
+          ctx.lineTo(-63 - index * 16, 0);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+        ctx.shadowColor = 'rgba(53,31,61,.35)';
+        ctx.shadowBlur = 13;
+        ctx.shadowOffsetY = 7;
+        ctx.fillStyle = '#fff9e9';
+        ctx.beginPath();
+        ctx.moveTo(39, 0);
+        ctx.lineTo(-29, -23);
+        ctx.lineTo(-12, 0);
+        ctx.lineTo(-29, 23);
+        ctx.closePath();
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.strokeStyle = '#d7e1e4';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(39, 0);
+        ctx.lineTo(-12, 0);
+        ctx.lineTo(-29, -23);
+        ctx.moveTo(-12, 0);
+        ctx.lineTo(-29, 23);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(177,202,215,.8)';
+        ctx.beginPath();
+        ctx.moveTo(-12, 0);
+        ctx.lineTo(-25, -17);
+        ctx.lineTo(14, -3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawHud() {
+        ctx.fillStyle = 'rgba(47,28,57,.68)';
+        ctx.beginPath();
+        ctx.roundRect(24, 24, 492, 90, 24);
+        ctx.fill();
+        ctx.fillStyle = '#fff8e7';
+        ctx.font = '700 18px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('SCORE', 48, 56);
+        ctx.font = '700 34px system-ui, sans-serif';
+        ctx.fillText(String(score).padStart(5, '0'), 48, 94);
+        ctx.textAlign = 'right';
+        ctx.font = '700 17px system-ui, sans-serif';
+        ctx.fillText('RINGS  ' + String(ringsPassed).padStart(2, '0'), 492, 58);
+        ctx.font = '600 15px system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(255,248,231,.78)';
+        ctx.fillText('BEST  ' + String(best).padStart(5, '0'), 492, 88);
+      }
+
+      function drawStart() {
+        ctx.fillStyle = 'rgba(47,26,56,.34)';
+        ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fff5df';
+        ctx.font = '800 66px system-ui, sans-serif';
+        ctx.fillText('PAPERWING', canvasWidth / 2, 345);
+        ctx.fillStyle = '#ffd98a';
+        ctx.font = '700 21px system-ui, sans-serif';
+        ctx.fillText('A LITTLE FLIGHT AT GOLDEN HOUR', canvasWidth / 2, 390);
+        ctx.fillStyle = 'rgba(255,248,231,.94)';
+        ctx.font = '600 19px system-ui, sans-serif';
+        ctx.fillText('Hold to climb · release to glide · thread rings', canvasWidth / 2, 512);
+        ctx.fillText('Space · mouse · touch', canvasWidth / 2, 548);
+        ctx.fillStyle = '#fff9ee';
+        ctx.font = '800 22px system-ui, sans-serif';
+        ctx.fillText('PRESS TO START', canvasWidth / 2, 664);
+        ctx.fillStyle = 'rgba(255,249,238,.65)';
+        ctx.font = '500 15px system-ui, sans-serif';
+        ctx.fillText('One sky. One paper plane. How high can you fly?', canvasWidth / 2, 703);
+      }
+
+      function drawGameOver() {
+        ctx.fillStyle = 'rgba(47,26,56,.55)';
+        ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fff5df';
+        ctx.font = '800 54px system-ui, sans-serif';
+        ctx.fillText('FLIGHT ENDED', canvasWidth / 2, 398);
+        ctx.fillStyle = '#ffd98a';
+        ctx.font = '700 22px system-ui, sans-serif';
+        ctx.fillText('SCORE  ' + String(score).padStart(5, '0'), canvasWidth / 2, 458);
+        ctx.fillStyle = 'rgba(255,248,231,.94)';
+        ctx.font = '600 20px system-ui, sans-serif';
+        ctx.fillText('Press R or tap to fly again', canvasWidth / 2, 524);
+      }
+
+      function render() {
+        ctx.reset();
+        drawSky();
+        drawObjects();
+        drawPlane();
+        drawHud();
+        if (mode === 'title') drawStart();
+        if (mode === 'over') drawGameOver();
+        window.__shotReady = true;
+      }
+
+      function tick(now) {
+        if (frameLimit !== null || manualClock) return;
+        if (!lastTime) lastTime = now;
+        accumulator += Math.min(100, now - lastTime);
+        lastTime = now;
+        while (accumulator >= 1000 / 60) {
+          update();
+          accumulator -= 1000 / 60;
+        }
+        render();
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function snapshot() {
+        return { frame, runFrame, mode, altitude: Number(altitude.toFixed(2)), score, best, rings: ringsPassed, run: runNumber, y: Number(flightY.toFixed(2)) };
+      }
+
+      window.__stepFrames = (count) => {
+        const total = Math.max(0, Math.min(100000, Math.floor(Number(count) || 0)));
+        for (let index = 0; index < total; index += 1) update();
+        render();
+        return snapshot();
+      };
+      window.__gameSnapshot = snapshot;
+
+      window.addEventListener('keydown', (event) => {
+        if (event.code === 'Space') event.preventDefault();
+        if (pressed.has(event.code)) return;
+        pressed.add(event.code);
+        if (event.code === 'Space') {
+          if (mode === 'title') startGame(true);
+          else holding = true;
+        }
+        if (event.code === 'KeyR' && mode === 'over') restartGame();
+      });
+
+      window.addEventListener('keyup', (event) => {
+        pressed.delete(event.code);
+        if (event.code === 'Space') holding = false;
+      });
+
+      canvas.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        canvas.setPointerCapture(event.pointerId);
+        if (mode === 'title') startGame(true);
+        else if (mode === 'over') restartGame();
+        holding = true;
+      });
+      canvas.addEventListener('pointerup', (event) => { event.preventDefault(); holding = false; });
+      canvas.addEventListener('pointercancel', () => { holding = false; });
+      window.addEventListener('blur', () => { holding = false; pressed.clear(); });
+
+      if (demo) resetRun(0);
+      if (frameLimit !== null) {
+        mode = 'playing';
+        resetRun(0);
+        for (let index = 0; index < frameLimit; index += 1) update();
+        render();
+      } else {
+        render();
+        if (!manualClock) rafId = requestAnimationFrame(tick);
+      }
+      window.__cancelGameLoop = () => cancelAnimationFrame(rafId);
+    })();
+  </script>
+</body>
+</html>

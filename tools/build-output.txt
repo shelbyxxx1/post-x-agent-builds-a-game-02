@@ -1,0 +1,11 @@
+makefun anchor 92d1dd9c53e663368cc315a5deda3618fee3d85f round 34465382
+A game/index.html
+inline game script parses
+DEMO_CAPTURE_FRAMES=200
+DEMO_EVENTS ring=true crash=true restart=true
+DETERMINISTIC_FRAME_600=true
+TOUCH_PLAYTEST=true
+MOUSE_PLAYTEST=true
+NETWORK_SUBRESOURCE_COUNT=0
+NETWORK_NONLOCAL_COUNT=0
+BROWSER_RUNTIME_ERRORS=0
